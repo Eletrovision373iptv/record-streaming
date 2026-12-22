@@ -1,0 +1,47 @@
+
+{
+  "canais": [
+    {
+      "slug": "record_bahia",
+      "nome": "Record Bahia",
+      "regiao": "Bahia",
+      "pagina_oficial": "https://www.recordplus.com/",
+      "status": "catalogo"
+    },
+    {
+      "slug": "record_cabralia",
+      "nome": "Record Cabrália",
+      "regiao": "Bahia",
+      "pagina_oficial": "https://www.recordplus.com/",
+      "status": "catalogo"
+    },
+    {
+      "slug": "record_sp",
+      "nome": "Record São Paulo",
+      "regiao": "São Paulo",
+      "pagina_oficial": "https://www.recordplus.com/",
+      "status": "catalogo"
+    },
+    {
+      "slug": "record_brasilia",
+      "nome": "Record Brasília",
+      "regiao": "Brasília",
+      "pagina_oficial": "https://www.recordplus.com/",
+      "status": "catalogo"
+    },
+    {
+      "slug": "record_goias",
+      "nome": "Record Goiás",
+      "regiao": "Goiás",
+      "pagina_oficial": "https://www.recordplus.com/",
+      "status": "catalogo"
+    },
+    {
+      "slug": "record_manaus",
+      "nome": "Record Manaus",
+      "regiao": "Amazonas",
+      "pagina_oficial": "https://www.recordplus.com/",
+      "status": "catalogo"
+    }
+  ]
+}
