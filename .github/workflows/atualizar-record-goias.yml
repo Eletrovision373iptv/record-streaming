@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Gerar novo link da Record Goiás e enviar ao cPanel
+      - name: Gerar novo link e atualizar cPanel
         env:
           RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
         run: |
@@ -34,7 +34,9 @@ jobs:
               "appVersion": "0.15.1",
               "assetId": asset_id,
               "assetType": "channel",
-              "device": {"deviceId": str(uuid.uuid4())},
+              "device": {
+                  "deviceId": str(uuid.uuid4())
+              },
               "platform": "web",
               "source": "jwx"
           }
@@ -47,6 +49,7 @@ jobs:
           }
 
           try:
+              # Solicitar novo link
               r = requests.post(
                   endpoint,
                   json=payload,
@@ -63,12 +66,14 @@ jobs:
                   sys.exit("Playback não retornou sucesso.")
 
               contents = data.get("contents", [])
+
               if not contents:
                   sys.exit("Nenhum conteúdo recebido.")
 
               url = contents[0].get("url", "")
               parsed = urlparse(url)
 
+              # Validar endereço recebido
               if (
                   parsed.scheme != "https" or
                   parsed.hostname != "brasil.cdnsimba.com.br" or
@@ -81,10 +86,13 @@ jobs:
               print("Domínio:", parsed.hostname)
               print("Caminho:", parsed.path)
 
+              # Verificar chave
               chave = os.environ.get("RECORD_UPDATE_KEY")
+
               if not chave:
                   sys.exit("Secret RECORD_UPDATE_KEY não configurado.")
 
+              # Enviar para o cPanel
               envio = requests.post(
                   "https://4eletrocine.top/record/atualizar_goias.php",
                   json={
@@ -99,16 +107,35 @@ jobs:
               )
 
               print("cPanel HTTP:", envio.status_code)
-              print("Resposta:", envio.json())
 
               envio.raise_for_status()
 
-              if envio.json().get("status") != "success":
-                  sys.exit("cPanel não confirmou a atualização.")
+              # Ler resposta sem exigir JSON
+              resposta = envio.text.strip()
 
-              print("Record Goiás atualizado com sucesso!")
+              if resposta:
+                  print("Resposta do cPanel:", resposta[:500])
+              else:
+                  print("cPanel retornou resposta vazia.")
+
+              # Confirmar sucesso quando a resposta for JSON
+              try:
+                  resultado = envio.json()
+
+                  if resultado.get("status") != "success":
+                      sys.exit("cPanel não confirmou a atualização.")
+
+              except ValueError:
+                  if envio.status_code != 200:
+                      sys.exit("Erro na resposta do cPanel.")
+
+              print("Record Goiás enviado ao cPanel com sucesso.")
+
+          except requests.exceptions.RequestException as e:
+              print("Erro de comunicação:", type(e).__name__)
+              sys.exit(1)
 
           except Exception as e:
-              print("ERRO:", str(e))
+              print("Erro:", type(e).__name__, str(e))
               sys.exit(1)
           PY
