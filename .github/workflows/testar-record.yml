@@ -1,0 +1,73 @@
+
+name: Testar conexão Record
+
+on:
+  workflow_dispatch:
+
+jobs:
+  testar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Testar sessão
+        run: |
+          echo "1. Consultando sessão da Record..."
+          STATUS=$(curl -sS -o /tmp/session.json -w "%{http_code}" \
+            "https://www.recordplus.com/api/session")
+
+          echo "HTTP: $STATUS"
+
+          if jq -e . /tmp/session.json >/dev/null 2>&1; then
+            echo "Resposta JSON recebida."
+            echo "Campos encontrados:"
+            jq -r 'keys[]' /tmp/session.json
+          else
+            echo "Resposta não é JSON válido."
+          fi
+
+      - name: Testar chamada de playback
+        run: |
+          echo "2. Testando playback do canal..."
+
+          cat > /tmp/payload.json <<'JSON'
+          {
+            "position": 0,
+            "eventType": "play",
+            "sessionId": "00000000-0000-4000-8000-000000000001",
+            "appName": "Record Web",
+            "appVersion": "0.15.1",
+            "assetId": "Y2hhbm5lbCNyNy5jb20jc3A",
+            "assetType": "channel",
+            "device": {
+              "deviceId": "00000000-0000-4000-8000-000000000002"
+            },
+            "platform": "web",
+            "source": "jwx"
+          }
+          JSON
+
+          STATUS=$(curl -sS -o /tmp/playback.json -w "%{http_code}" \
+            -X POST \
+            "https://api-playback.recordplus.com/v1/playback/Y2hhbm5lbCNyNy5jb20jc3A" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/json" \
+            --data-binary @/tmp/payload.json)
+
+          echo "HTTP: $STATUS"
+
+          if jq -e . /tmp/playback.json >/dev/null 2>&1; then
+            echo "Status da API:"
+            jq -r '.status // .message // .error // "Sem mensagem de status"' /tmp/playback.json
+            echo "Formato retornado:"
+            jq -r '.contents[0].format // "Nenhum formato retornado"' /tmp/playback.json
+            if jq -e '.contents[0].url' /tmp/playback.json >/dev/null; then
+              echo "A API retornou uma URL de mídia."
+              echo "A URL foi ocultada por segurança."
+            else
+              echo "A API não retornou URL de mídia."
+              jq '{message, error, statusCode}' /tmp/playback.json
+            fi
+          else
+            echo "Resposta não é JSON válido."
+            head -c 500 /tmp/playback.json
+          fi
