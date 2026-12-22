@@ -1,0 +1,80 @@
+
+name: Testar playback Record Goiás
+
+on:
+  workflow_dispatch:
+
+jobs:
+  testar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Solicitar link da Record Goiás
+        run: |
+          python - <<'PY'
+          import requests
+          import uuid
+          from urllib.parse import urlparse
+
+          asset_id = "Y2hhbm5lbCNyNy5jb20jNmEwY2EzMTMwZThlZDI1OTYyZjE4YjY4"
+
+          endpoint = f"https://api-playback.recordplus.com/v1/playback/{asset_id}"
+
+          payload = {
+              "position": 0,
+              "eventType": "play",
+              "sessionId": str(uuid.uuid4()),
+              "appName": "Record Web",
+              "appVersion": "0.15.1",
+              "assetId": asset_id,
+              "assetType": "channel",
+              "device": {
+                  "deviceId": str(uuid.uuid4())
+              },
+              "platform": "web",
+              "source": "jwx"
+          }
+
+          headers = {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+              "Origin": "https://www.recordplus.com",
+              "Referer": "https://www.recordplus.com/"
+          }
+
+          try:
+              r = requests.post(
+                  endpoint,
+                  json=payload,
+                  headers=headers,
+                  timeout=40
+              )
+
+              print("HTTP:", r.status_code)
+
+              data = r.json()
+              print("Status:", data.get("status", "não informado"))
+
+              contents = data.get("contents", [])
+
+              if not contents:
+                  print("ERRO: resposta sem conteúdo de vídeo.")
+                  raise SystemExit(1)
+
+              stream = contents[0].get("url", "")
+
+              if not stream:
+                  print("ERRO: endereço do vídeo não encontrado.")
+                  raise SystemExit(1)
+
+              parsed = urlparse(stream)
+
+              print("Formato:", contents[0].get("format", "não informado"))
+              print("Domínio:", parsed.hostname)
+              print("Caminho:", parsed.path)
+              print("Link HLS recebido: SIM")
+
+          except Exception as e:
+              print("ERRO:", str(e))
+              raise SystemExit(1)
+          PY
