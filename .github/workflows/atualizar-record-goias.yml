@@ -1,0 +1,114 @@
+
+name: Atualizar link Record Goiás
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 9,21 * * *"
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Gerar novo link da Record Goiás e enviar ao cPanel
+        env:
+          RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
+        run: |
+          python - <<'PY'
+          import requests
+          import uuid
+          import os
+          import sys
+          from urllib.parse import urlparse
+
+          asset_id = "Y2hhbm5lbCNyNy5jb20jNmEwY2EzMTMwZThlZDI1OTYyZjE4YjY4"
+
+          endpoint = f"https://api-playback.recordplus.com/v1/playback/{asset_id}"
+
+          payload = {
+              "position": 0,
+              "eventType": "play",
+              "sessionId": str(uuid.uuid4()),
+              "appName": "Record Web",
+              "appVersion": "0.15.1",
+              "assetId": asset_id,
+              "assetType": "channel",
+              "device": {"deviceId": str(uuid.uuid4())},
+              "platform": "web",
+              "source": "jwx"
+          }
+
+          headers = {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+              "Origin": "https://www.recordplus.com",
+              "Referer": "https://www.recordplus.com/"
+          }
+
+          try:
+              r = requests.post(
+                  endpoint,
+                  json=payload,
+                  headers=headers,
+                  timeout=40
+              )
+
+              print("Playback HTTP:", r.status_code)
+              r.raise_for_status()
+
+              data = r.json()
+
+              if data.get("status") != "success":
+                  sys.exit("Playback não retornou sucesso.")
+
+              contents = data.get("contents", [])
+              if not contents:
+                  sys.exit("Nenhum conteúdo recebido.")
+
+              url = contents[0].get("url", "")
+              parsed = urlparse(url)
+
+              if (
+                  parsed.scheme != "https" or
+                  parsed.hostname != "brasil.cdnsimba.com.br" or
+                  parsed.path != "/bpk-tv/RecordGoiSRT/default/index.m3u8" or
+                  not parsed.query
+              ):
+                  sys.exit("URL recebida não passou na validação.")
+
+              print("Novo link HLS recebido.")
+              print("Domínio:", parsed.hostname)
+              print("Caminho:", parsed.path)
+
+              chave = os.environ.get("RECORD_UPDATE_KEY")
+              if not chave:
+                  sys.exit("Secret RECORD_UPDATE_KEY não configurado.")
+
+              envio = requests.post(
+                  "https://4eletrocine.top/record/atualizar_goias.php",
+                  json={
+                      "acao": "atualizar_stream",
+                      "url": url
+                  },
+                  headers={
+                      "Content-Type": "application/json",
+                      "X-RECORD-KEY": chave
+                  },
+                  timeout=40
+              )
+
+              print("cPanel HTTP:", envio.status_code)
+              print("Resposta:", envio.json())
+
+              envio.raise_for_status()
+
+              if envio.json().get("status") != "success":
+                  sys.exit("cPanel não confirmou a atualização.")
+
+              print("Record Goiás atualizado com sucesso!")
+
+          except Exception as e:
+              print("ERRO:", str(e))
+              sys.exit(1)
+          PY
