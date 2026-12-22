@@ -14,10 +14,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Gerar novo link HLS e enviar ao cPanel
+      - name: Gerar link HLS e atualizar cPanel
         env:
           RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
           RECORD_CHANNEL_ID: ${{ secrets.RECORD_CHANNEL_ID }}
+
         run: |
           python - <<'PY'
           import json
@@ -30,10 +31,15 @@ jobs:
           KEY = os.environ.get("RECORD_UPDATE_KEY", "").strip()
           CHANNEL = os.environ.get("RECORD_CHANNEL_ID", "").strip()
 
-          if not KEY or not CHANNEL:
-              raise Exception("Configure RECORD_UPDATE_KEY e RECORD_CHANNEL_ID")
+          if not KEY:
+              raise Exception("Secret RECORD_UPDATE_KEY nao configurado")
 
-          # Solicita o playback da Record
+          if not CHANNEL:
+              raise Exception("Secret RECORD_CHANNEL_ID nao configurado")
+
+          # 1. Solicitar playback da Record
+          print("1. Solicitando novo link da Record...")
+
           payload = {
               "position": 0,
               "eventType": "play",
@@ -67,22 +73,26 @@ jobs:
 
           try:
               with urllib.request.urlopen(req, timeout=60) as resposta:
-                  resultado = json.loads(resposta.read().decode("utf-8"))
+                  resultado = json.loads(
+                      resposta.read().decode("utf-8")
+                  )
                   print("Playback HTTP:", resposta.status)
+
           except urllib.error.HTTPError as erro:
-              print("Erro no playback HTTP:", erro.code)
-              raise Exception("A Record recusou a chamada de playback")
+              print("Erro playback HTTP:", erro.code)
+              raise Exception("A Record recusou a chamada")
 
           if resultado.get("status") != "success":
-              raise Exception("Playback nao retornou sucesso")
+              raise Exception("Playback sem sucesso")
 
           conteudos = resultado.get("contents", [])
+
           if not conteudos or not conteudos[0].get("url"):
               raise Exception("A Record nao retornou URL HLS")
 
           url = conteudos[0]["url"]
 
-          # Confere o endereço antes de enviá-lo ao cPanel
+          # 2. Validar URL
           partes = urlparse(url)
 
           if (
@@ -93,7 +103,10 @@ jobs:
           ):
               raise Exception("URL HLS inesperada")
 
-          print("URL HLS recebida. Enviando ao cPanel...")
+          print("2. Link HLS recebido e validado.")
+
+          # 3. Enviar link ao cPanel
+          print("3. Enviando link ao cPanel...")
 
           corpo = json.dumps({
               "acao": "atualizar_stream",
@@ -113,15 +126,43 @@ jobs:
 
           try:
               with urllib.request.urlopen(envio, timeout=60) as resposta:
-                  retorno = json.loads(resposta.read().decode("utf-8"))
+                  texto = resposta.read().decode(
+                      "utf-8", errors="replace"
+                  )
+
                   print("cPanel HTTP:", resposta.status)
+                  print(
+                      "Content-Type:",
+                      resposta.headers.get("Content-Type")
+                  )
+                  print("Resposta:", texto[:1000])
+
           except urllib.error.HTTPError as erro:
-              print("Erro no cPanel HTTP:", erro.code)
-              raise Exception("Falha ao atualizar o cPanel")
+              texto = erro.read().decode(
+                  "utf-8", errors="replace"
+              )
+
+              print("cPanel HTTP:", erro.code)
+              print("Resposta:", texto[:1000])
+
+              raise Exception("O cPanel recusou a atualizacao")
+
+          # 4. Conferir resposta
+          try:
+              retorno = json.loads(texto)
+          except json.JSONDecodeError:
+              raise Exception("O cPanel nao devolveu JSON valido")
 
           if retorno.get("status") != "Link Record atualizado":
-              raise Exception("cPanel nao confirmou a atualizacao")
+              raise Exception(
+                  "Atualizacao nao confirmada pelo cPanel"
+              )
 
-          print("SUCESSO: record_sp.txt atualizado!")
-          print("URL fixa: https://4eletrocine.top/record/record_sp.php")
+          print("4. SUCESSO!")
+          print("record_sp.txt atualizado.")
+          print(
+              "Endereco fixo: "
+              "https://4eletrocine.top/record/record_sp.php"
+          )
+
           PY
