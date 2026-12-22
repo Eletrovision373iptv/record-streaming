@@ -1,0 +1,64 @@
+
+name: Atualizar catalogo Record
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar repositorio
+        uses: actions/checkout@v4
+
+      - name: Enviar catalogo ao cPanel
+        env:
+          RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          DESTINO = "https://4eletrocine.top/record/atualizar.php"
+          KEY = os.environ.get("RECORD_UPDATE_KEY", "").strip()
+
+          if not KEY:
+              raise Exception("Configure RECORD_UPDATE_KEY nos Secrets")
+
+          with open("canais.json", "r", encoding="utf-8") as f:
+              dados = json.load(f)
+
+          if not isinstance(dados.get("canais"), list):
+              raise Exception("Formato de canais.json invalido")
+
+          corpo = json.dumps(dados).encode("utf-8")
+
+          req = urllib.request.Request(
+              DESTINO,
+              data=corpo,
+              headers={
+                  "Content-Type": "application/json",
+                  "X-RECORD-KEY": KEY,
+                  "User-Agent": "Mozilla/5.0"
+              },
+              method="POST"
+          )
+
+          with urllib.request.urlopen(req, timeout=60) as resposta:
+              retorno = resposta.read().decode("utf-8")
+              print(retorno)
+
+          resultado = json.loads(retorno)
+
+          if resultado.get("status") != "Atualizacao concluida":
+              raise Exception("Falha na atualizacao do cPanel")
+
+          print("Catalogo Record publicado com sucesso!")
+          PY
