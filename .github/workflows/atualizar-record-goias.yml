@@ -1,22 +1,24 @@
 
-name: Testar token e salvar Record Goiás
+name: Atualizar token Record Goiás
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "0 9,21 * * *"
 
 jobs:
   atualizar:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Obter token e salvar no cPanel
+      - name: Obter token e atualizar cPanel
         env:
           RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
         run: |
           python3 - <<'PY'
           import requests
           import uuid
-          import json
+          import os
           from urllib.parse import urlparse, parse_qs, urlencode
 
           CHANNEL = "Y2hhbm5lbCNyNy5jb20jNmEwY2EzMTMwZThlZDI1OTYyZjE4YjY4"
@@ -88,9 +90,11 @@ jobs:
           })
 
           print("Novo token obtido.")
-          print("Enviando link ao cPanel...")
+          print("Enviando atualização ao cPanel...")
 
-          if not __import__("os").environ.get("RECORD_UPDATE_KEY"):
+          chave = os.environ.get("RECORD_UPDATE_KEY")
+
+          if not chave:
               raise Exception("Secret RECORD_UPDATE_KEY não configurado.")
 
           envio = requests.post(
@@ -101,7 +105,7 @@ jobs:
               },
               headers={
                   "Content-Type": "application/json",
-                  "X-RECORD-KEY": __import__("os").environ["RECORD_UPDATE_KEY"]
+                  "X-RECORD-KEY": chave
               },
               timeout=30
           )
@@ -119,6 +123,6 @@ jobs:
           if resultado.get("status") != "success":
               raise Exception("cPanel não confirmou a gravação.")
 
-          print("Record Goiás atualizado no cPanel!")
-          print("TXT atualizado com sucesso.")
+          print("Record Goiás atualizado com sucesso!")
+          print("Arquivo record_goias.txt atualizado.")
           PY
