@@ -1,4 +1,3 @@
-
 name: Atualizar link Record SP
 
 on:
@@ -92,16 +91,32 @@ jobs:
 
           url = conteudos[0]["url"]
 
-          # 2. Validar URL
+          # 2. Validar URL HLS
           partes = urlparse(url)
 
+          print("2. Analisando URL recebida...")
+          print("Host recebido:", partes.hostname)
+          print("Caminho recebido:", partes.path)
+          print("Parametros recebidos:", [
+              p.split("=")[0]
+              for p in partes.query.split("&")
+              if p
+          ])
+
+          if partes.scheme != "https":
+              raise Exception("URL nao utiliza HTTPS")
+
           if (
-              partes.scheme != "https"
-              or partes.hostname != "spo4.akamaized.net"
-              or partes.path != "/hls/live/2029736/spo4/index.m3u8"
-              or "hdnts=" not in partes.query
+              not partes.hostname
+              or not partes.hostname.endswith("akamaized.net")
           ):
-              raise Exception("URL HLS inesperada")
+              raise Exception("Host HLS inesperado")
+
+          if not partes.path.endswith(".m3u8"):
+              raise Exception("Caminho nao e uma playlist M3U8")
+
+          if "hdnts=" not in partes.query:
+              raise Exception("Token hdnts nao encontrado")
 
           print("2. Link HLS recebido e validado.")
 
