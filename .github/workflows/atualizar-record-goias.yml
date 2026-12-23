@@ -19,7 +19,7 @@ jobs:
           import requests
           import uuid
           import os
-          from urllib.parse import urlparse, parse_qs, urlencode
+          from urllib.parse import urlparse, parse_qs
 
           CHANNEL = "Y2hhbm5lbCNyNy5jb20jNmEwY2EzMTMwZThlZDI1OTYyZjE4YjY4"
 
@@ -43,10 +43,14 @@ jobs:
               "appVersion": "0.15.1",
               "assetId": CHANNEL,
               "assetType": "channel",
-              "device": {"deviceId": str(uuid.uuid4())},
+              "device": {
+                  "deviceId": str(uuid.uuid4())
+              },
               "platform": "web",
               "source": "jwx"
           }
+
+          print("Consultando playback da Record Goiás...")
 
           resposta = requests.post(
               API,
@@ -84,13 +88,12 @@ jobs:
               "bpk-tv/RecordGoiSRT/default/index.m3u8"
           )
 
-          link = base + "?" + urlencode({
-              "originpath": ORIGINPATH,
-              "auth": token
-          })
+          # Mantém o originpath sem codificação
+          link = base + "?originpath=" + ORIGINPATH + "&auth=" + token
 
           print("Novo token obtido.")
-          print("Enviando atualização ao cPanel...")
+          print("Originpath mantido sem codificação.")
+          print("Enviando link ao cPanel...")
 
           chave = os.environ.get("RECORD_UPDATE_KEY")
 
