@@ -1,15 +1,17 @@
 
-name: Testar token novo Record Goiás
+name: Testar token e salvar Record Goiás
 
 on:
   workflow_dispatch:
 
 jobs:
-  testar:
+  atualizar:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Obter novo token do playback
+      - name: Obter token e salvar no cPanel
+        env:
+          RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
         run: |
           python3 - <<'PY'
           import requests
@@ -26,7 +28,10 @@ jobs:
               "master.m3u8"
           )
 
-          API = "https://api-playback.recordplus.com/v1/playback/" + CHANNEL
+          API = (
+              "https://api-playback.recordplus.com/v1/playback/"
+              + CHANNEL
+          )
 
           payload = {
               "position": 0,
@@ -36,9 +41,7 @@ jobs:
               "appVersion": "0.15.1",
               "assetId": CHANNEL,
               "assetType": "channel",
-              "device": {
-                  "deviceId": str(uuid.uuid4())
-              },
+              "device": {"deviceId": str(uuid.uuid4())},
               "platform": "web",
               "source": "jwx"
           }
@@ -58,16 +61,12 @@ jobs:
 
           dados = resposta.json()
 
-          print("Status:", dados.get("status"))
-
-          conteudos = dados.get("contents", [])
-
-          if not conteudos:
-              raise Exception("Playback não retornou contents.")
+          if dados.get("status") != "success":
+              raise Exception("Playback não retornou sucesso.")
 
           token = None
 
-          for item in conteudos:
+          for item in dados.get("contents", []):
               url = item.get("url", "")
               auth = parse_qs(urlparse(url).query).get("auth")
 
@@ -76,18 +75,50 @@ jobs:
                   break
 
           if not token:
-              print(json.dumps(dados, indent=2)[:3000])
-              raise Exception("Não encontrei o parâmetro auth no playback.")
+              raise Exception("Token auth não encontrado.")
 
-          base = "https://brasil.cdnsimba.com.br/bpk-tv/RecordGoiSRT/default/index.m3u8"
+          base = (
+              "https://brasil.cdnsimba.com.br/"
+              "bpk-tv/RecordGoiSRT/default/index.m3u8"
+          )
 
           link = base + "?" + urlencode({
               "originpath": ORIGINPATH,
               "auth": token
           })
 
-          print("\nNOVO LINK PARA TESTE NO VLC:")
-          print(link)
+          print("Novo token obtido.")
+          print("Enviando link ao cPanel...")
 
-          print("\nToken obtido com sucesso.")
+          if not __import__("os").environ.get("RECORD_UPDATE_KEY"):
+              raise Exception("Secret RECORD_UPDATE_KEY não configurado.")
+
+          envio = requests.post(
+              "https://4eletrocine.top/record/atualizar_goias.php",
+              json={
+                  "acao": "atualizar_stream",
+                  "url": link
+              },
+              headers={
+                  "Content-Type": "application/json",
+                  "X-RECORD-KEY": __import__("os").environ["RECORD_UPDATE_KEY"]
+              },
+              timeout=30
+          )
+
+          print("cPanel HTTP:", envio.status_code)
+          print("Resposta:", envio.text[:1000])
+
+          envio.raise_for_status()
+
+          try:
+              resultado = envio.json()
+          except Exception:
+              raise Exception("cPanel não devolveu JSON válido.")
+
+          if resultado.get("status") != "success":
+              raise Exception("cPanel não confirmou a gravação.")
+
+          print("Record Goiás atualizado no cPanel!")
+          print("TXT atualizado com sucesso.")
           PY
