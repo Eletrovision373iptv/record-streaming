@@ -6,25 +6,36 @@ on:
   schedule:
     - cron: "0 9,21 * * *"
 
+permissions:
+  contents: read
+
 jobs:
   atualizar:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Gerar novo link e atualizar cPanel
+      - name: Gerar link HLS e atualizar cPanel
         env:
           RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
+
         run: |
           python - <<'PY'
-          import requests
-          import uuid
+          import json
           import os
-          import sys
-          from urllib.parse import urlparse
+          import uuid
+          import urllib.request
+          import urllib.error
+          from urllib.parse import urlparse, parse_qs
 
-          asset_id = "Y2hhbm5lbCNyNy5jb20jNmEwY2EzMTMwZThlZDI1OTYyZjE4YjY4"
+          KEY = os.environ.get("RECORD_UPDATE_KEY", "").strip()
 
-          endpoint = f"https://api-playback.recordplus.com/v1/playback/{asset_id}"
+          CHANNEL = "Y2hhbm5lbCNyNy5jb20jNmEwY2EzMTMwZThlZDI1OTYyZjE4YjY4"
+
+          if not KEY:
+              raise Exception("Secret RECORD_UPDATE_KEY nao configurado")
+
+          # 1. Solicitar playback da Record Goiás
+          print("1. Solicitando novo link da Record Goiás...")
 
           payload = {
               "position": 0,
@@ -32,7 +43,7 @@ jobs:
               "sessionId": str(uuid.uuid4()),
               "appName": "Record Web",
               "appVersion": "0.15.1",
-              "assetId": asset_id,
+              "assetId": CHANNEL,
               "assetType": "channel",
               "device": {
                   "deviceId": str(uuid.uuid4())
@@ -41,101 +52,119 @@ jobs:
               "source": "jwx"
           }
 
-          headers = {
-              "Content-Type": "application/json",
-              "Accept": "application/json",
-              "Origin": "https://www.recordplus.com",
-              "Referer": "https://www.recordplus.com/"
-          }
+          destino = (
+              "https://api-playback.recordplus.com/v1/playback/"
+              + CHANNEL
+          )
+
+          req = urllib.request.Request(
+              destino,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "Accept": "application/json",
+                  "User-Agent": "Mozilla/5.0"
+              },
+              method="POST"
+          )
 
           try:
-              # Solicitar novo link
-              r = requests.post(
-                  endpoint,
-                  json=payload,
-                  headers=headers,
-                  timeout=40
+              with urllib.request.urlopen(req, timeout=60) as resposta:
+                  resultado = json.loads(
+                      resposta.read().decode("utf-8")
+                  )
+                  print("Playback HTTP:", resposta.status)
+
+          except urllib.error.HTTPError as erro:
+              print("Erro playback HTTP:", erro.code)
+              raise Exception("A Record recusou a chamada")
+
+          if resultado.get("status") != "success":
+              raise Exception("Playback sem sucesso")
+
+          conteudos = resultado.get("contents", [])
+
+          if not conteudos or not conteudos[0].get("url"):
+              raise Exception("A Record nao retornou URL HLS")
+
+          url = conteudos[0]["url"]
+
+          # 2. Validar URL da Record Goiás
+          partes = urlparse(url)
+          parametros = parse_qs(partes.query)
+
+          if (
+              partes.scheme != "https"
+              or partes.hostname != "brasil.cdnsimba.com.br"
+              or partes.path != "/bpk-tv/RecordGoiSRT/default/index.m3u8"
+              or not parametros.get("auth")
+          ):
+              raise Exception("URL HLS da Record Goiás inesperada")
+
+          print("2. Link HLS recebido e validado.")
+          print("Dominio:", partes.hostname)
+          print("Caminho:", partes.path)
+
+          # 3. Enviar link ao cPanel
+          print("3. Enviando link ao cPanel...")
+
+          corpo = json.dumps({
+              "acao": "atualizar_stream",
+              "url": url
+          }).encode("utf-8")
+
+          envio = urllib.request.Request(
+              "https://4eletrocine.top/record/atualizar_goias.php",
+              data=corpo,
+              headers={
+                  "Content-Type": "application/json",
+                  "X-RECORD-KEY": KEY,
+                  "User-Agent": "Mozilla/5.0"
+              },
+              method="POST"
+          )
+
+          try:
+              with urllib.request.urlopen(envio, timeout=60) as resposta:
+                  texto = resposta.read().decode(
+                      "utf-8", errors="replace"
+                  )
+
+                  print("cPanel HTTP:", resposta.status)
+                  print(
+                      "Content-Type:",
+                      resposta.headers.get("Content-Type")
+                  )
+
+          except urllib.error.HTTPError as erro:
+              texto = erro.read().decode(
+                  "utf-8", errors="replace"
               )
 
-              print("Playback HTTP:", r.status_code)
-              r.raise_for_status()
+              print("cPanel HTTP:", erro.code)
+              print("Resposta:", texto[:500])
 
-              data = r.json()
+              raise Exception("O cPanel recusou a atualizacao")
 
-              if data.get("status") != "success":
-                  sys.exit("Playback não retornou sucesso.")
-
-              contents = data.get("contents", [])
-
-              if not contents:
-                  sys.exit("Nenhum conteúdo recebido.")
-
-              url = contents[0].get("url", "")
-              parsed = urlparse(url)
-
-              # Validar endereço recebido
-              if (
-                  parsed.scheme != "https" or
-                  parsed.hostname != "brasil.cdnsimba.com.br" or
-                  parsed.path != "/bpk-tv/RecordGoiSRT/default/index.m3u8" or
-                  not parsed.query
-              ):
-                  sys.exit("URL recebida não passou na validação.")
-
-              print("Novo link HLS recebido.")
-              print("Domínio:", parsed.hostname)
-              print("Caminho:", parsed.path)
-
-              # Verificar chave
-              chave = os.environ.get("RECORD_UPDATE_KEY")
-
-              if not chave:
-                  sys.exit("Secret RECORD_UPDATE_KEY não configurado.")
-
-              # Enviar para o cPanel
-              envio = requests.post(
-                  "https://4eletrocine.top/record/atualizar_goias.php",
-                  json={
-                      "acao": "atualizar_stream",
-                      "url": url
-                  },
-                  headers={
-                      "Content-Type": "application/json",
-                      "X-RECORD-KEY": chave
-                  },
-                  timeout=40
+          # 4. Conferir resposta do cPanel
+          try:
+              retorno = json.loads(texto)
+          except json.JSONDecodeError:
+              raise Exception(
+                  "O cPanel nao devolveu JSON valido. "
+                  "Verifique a protecao antibot."
               )
 
-              print("cPanel HTTP:", envio.status_code)
+          if retorno.get("status") != "success":
+              raise Exception(
+                  "Atualizacao nao confirmada pelo cPanel"
+              )
 
-              envio.raise_for_status()
+          print("4. SUCESSO!")
+          print("record_goias.txt atualizado.")
+          print(
+              "Endereco fixo: "
+              "https://4eletrocine.top/record/record_goias.php"
+          )
 
-              # Ler resposta sem exigir JSON
-              resposta = envio.text.strip()
-
-              if resposta:
-                  print("Resposta do cPanel:", resposta[:500])
-              else:
-                  print("cPanel retornou resposta vazia.")
-
-              # Confirmar sucesso quando a resposta for JSON
-              try:
-                  resultado = envio.json()
-
-                  if resultado.get("status") != "success":
-                      sys.exit("cPanel não confirmou a atualização.")
-
-              except ValueError:
-                  if envio.status_code != 200:
-                      sys.exit("Erro na resposta do cPanel.")
-
-              print("Record Goiás enviado ao cPanel com sucesso.")
-
-          except requests.exceptions.RequestException as e:
-              print("Erro de comunicação:", type(e).__name__)
-              sys.exit(1)
-
-          except Exception as e:
-              print("Erro:", type(e).__name__, str(e))
-              sys.exit(1)
           PY
