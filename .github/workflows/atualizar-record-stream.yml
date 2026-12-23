@@ -1,8 +1,10 @@
 
-name: Diagnostico Record SP
+name: Atualizar link Record SP
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "0 */7 * * *"
 
 permissions:
   contents: read
@@ -12,23 +14,31 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Diagnosticar URLs da Record
+      - name: Consultar Record e atualizar cPanel
         env:
           RECORD_CHANNEL_ID: ${{ secrets.RECORD_CHANNEL_ID }}
+          RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
 
         run: |
           python - <<'PY'
           import json
           import os
           import uuid
+          import re
           import urllib.request
+          import urllib.error
           from urllib.parse import urlparse, parse_qs
 
           CHANNEL = os.environ.get("RECORD_CHANNEL_ID", "").strip()
+          CHAVE = os.environ.get("RECORD_UPDATE_KEY", "").strip()
 
           if not CHANNEL:
               raise Exception("Secret RECORD_CHANNEL_ID nao configurado")
 
+          if not CHAVE:
+              raise Exception("Secret RECORD_UPDATE_KEY nao configurado")
+
+          # CONSULTAR API DA RECORD
           payload = {
               "position": 0,
               "eventType": "play",
@@ -58,27 +68,97 @@ jobs:
               method="POST"
           )
 
-          with urllib.request.urlopen(req, timeout=60) as r:
-              resultado = json.loads(r.read().decode())
-              print("Playback HTTP:", r.status)
+          with urllib.request.urlopen(req, timeout=60) as resposta:
+              resultado = json.loads(resposta.read().decode())
+              print("Playback HTTP:", resposta.status)
 
+          # SELECIONAR SOMENTE A PLAYLIST HLS
           conteudos = resultado.get("contents", [])
+          url_escolhida = None
 
-          print("Quantidade de URLs:", len(conteudos))
-
-          for i, item in enumerate(conteudos, 1):
+          for item in conteudos:
               url = item.get("url", "")
-              p = urlparse(url)
-              parametros = parse_qs(p.query)
+              partes = urlparse(url)
+              parametros = parse_qs(partes.query)
 
-              print("")
-              print("URL numero:", i)
-              print("Host:", p.hostname)
-              print("Caminho:", p.path)
-              print("Extensao:", p.path.split(".")[-1])
-              print("Parametros:", list(parametros.keys()))
-              print("Tem hdnts:", "hdnts" in parametros)
+              caminho_valido = re.fullmatch(
+                  r"/v2/media/[A-Za-z0-9_-]+/playlist\.m3u8",
+                  partes.path
+              )
 
-          print("")
-          print("Diagnostico concluido.")
+              if (
+                  partes.scheme == "https"
+                  and partes.hostname == "player.recordplus.com"
+                  and caminho_valido
+                  and all(
+                      campo in parametros
+                      for campo in ["policy_id", "token", "version", "hdnts"]
+                  )
+              ):
+                  url_escolhida = url
+                  break
+
+          if not url_escolhida:
+              raise Exception(
+                  "A API nao retornou uma playlist HLS valida."
+              )
+
+          print("Playlist HLS encontrada.")
+          print("Host: player.recordplus.com")
+          print("Caminho:", urlparse(url_escolhida).path)
+          print("Token encontrado: sim")
+          print("URL completa e token nao serao exibidos.")
+
+          # ENVIAR PARA O CPANEL
+          dados_envio = {
+              "acao": "atualizar_stream",
+              "url": url_escolhida
+          }
+
+          req_envio = urllib.request.Request(
+              "https://4eletrocine.top/record/atualizar.php",
+              data=json.dumps(dados_envio).encode(),
+              headers={
+                  "Content-Type": "application/json",
+                  "Accept": "application/json",
+                  "X-RECORD-KEY": CHAVE,
+                  "User-Agent": "Mozilla/5.0"
+              },
+              method="POST"
+          )
+
+          try:
+              with urllib.request.urlopen(req_envio, timeout=60) as resposta:
+                  corpo = resposta.read().decode("utf-8", errors="replace")
+                  print("cPanel HTTP:", resposta.status)
+                  print("Content-Type:", resposta.headers.get("Content-Type", ""))
+
+          except urllib.error.HTTPError as erro:
+              print("Erro HTTP no cPanel:", erro.code)
+              raise Exception(
+                  "O cPanel recusou a atualizacao. Verifique a resposta do servidor."
+              )
+
+          # CONFERIR RESPOSTA DO PHP
+          try:
+              retorno = json.loads(corpo)
+          except json.JSONDecodeError:
+              if "one moment, please" in corpo.lower():
+                  raise Exception(
+                      "O sistema de protecao do servidor bloqueou o POST do GitHub Actions."
+                  )
+              raise Exception(
+                  "O cPanel nao retornou JSON. O PHP pode ter sido bloqueado."
+              )
+
+          print("Resposta do cPanel:", retorno.get("status", "sem status"))
+
+          if retorno.get("status") != "Link Record atualizado":
+              raise Exception(
+                  "O PHP nao confirmou a gravacao do record_sp.txt."
+              )
+
+          print("SUCESSO: Record SP atualizado no cPanel.")
+          print("Arquivo: record_sp.txt")
+          print("Caminho:", retorno.get("caminho", ""))
           PY
