@@ -72,7 +72,7 @@ jobs:
               resultado = json.loads(resposta.read().decode())
               print("Playback HTTP:", resposta.status)
 
-          # SELECIONAR SOMENTE A PLAYLIST HLS
+          # LOCALIZAR PLAYLIST HLS
           conteudos = resultado.get("contents", [])
           url_escolhida = None
 
@@ -99,17 +99,17 @@ jobs:
                   break
 
           if not url_escolhida:
-              raise Exception(
-                  "A API nao retornou uma playlist HLS valida."
-              )
+              raise Exception("A API nao retornou playlist HLS valida.")
+
+          partes = urlparse(url_escolhida)
 
           print("Playlist HLS encontrada.")
-          print("Host: player.recordplus.com")
-          print("Caminho:", urlparse(url_escolhida).path)
+          print("Host:", partes.hostname)
+          print("Caminho:", partes.path)
           print("Token encontrado: sim")
-          print("URL completa e token nao serao exibidos.")
+          print("URL assinada ocultada.")
 
-          # ENVIAR PARA O CPANEL
+          # ENVIAR AO CPANEL
           dados_envio = {
               "acao": "atualizar_stream",
               "url": url_escolhida
@@ -130,35 +130,49 @@ jobs:
           try:
               with urllib.request.urlopen(req_envio, timeout=60) as resposta:
                   corpo = resposta.read().decode("utf-8", errors="replace")
-                  print("cPanel HTTP:", resposta.status)
-                  print("Content-Type:", resposta.headers.get("Content-Type", ""))
+                  status_http = resposta.status
+                  content_type = resposta.headers.get("Content-Type", "")
 
           except urllib.error.HTTPError as erro:
-              print("Erro HTTP no cPanel:", erro.code)
-              raise Exception(
-                  "O cPanel recusou a atualizacao. Verifique a resposta do servidor."
-              )
+              corpo = erro.read().decode("utf-8", errors="replace")
+              status_http = erro.code
+              content_type = erro.headers.get("Content-Type", "")
 
-          # CONFERIR RESPOSTA DO PHP
+              print("")
+              print("ERRO NA COMUNICACAO COM CPANEL")
+              print("HTTP:", status_http)
+              print("Content-Type:", content_type)
+              print("Resposta do servidor:")
+              print(corpo[:2000])
+
+              if status_http == 403:
+                  print("")
+                  print("Possiveis causas:")
+                  print("- Firewall ou ModSecurity bloqueando o POST.")
+                  print("- Protecao do servidor recusando GitHub Actions.")
+                  print("- PHP recusando a autenticacao.")
+
+              raise Exception("O cPanel recusou a atualizacao.")
+
+          print("cPanel HTTP:", status_http)
+          print("Content-Type:", content_type)
+
+          # VALIDAR RESPOSTA DO PHP
           try:
               retorno = json.loads(corpo)
           except json.JSONDecodeError:
-              if "one moment, please" in corpo.lower():
-                  raise Exception(
-                      "O sistema de protecao do servidor bloqueou o POST do GitHub Actions."
-                  )
-              raise Exception(
-                  "O cPanel nao retornou JSON. O PHP pode ter sido bloqueado."
-              )
+              print("Resposta recebida:")
+              print(corpo[:2000])
+              raise Exception("O cPanel nao retornou JSON valido.")
 
-          print("Resposta do cPanel:", retorno.get("status", "sem status"))
+          print("Resposta:", retorno.get("status", "sem status"))
 
           if retorno.get("status") != "Link Record atualizado":
-              raise Exception(
-                  "O PHP nao confirmou a gravacao do record_sp.txt."
-              )
+              print(json.dumps(retorno, ensure_ascii=False, indent=2))
+              raise Exception("O PHP nao confirmou a gravacao do arquivo.")
 
-          print("SUCESSO: Record SP atualizado no cPanel.")
+          print("")
+          print("SUCESSO: RECORD SP ATUALIZADO!")
           print("Arquivo: record_sp.txt")
           print("Caminho:", retorno.get("caminho", ""))
           PY
