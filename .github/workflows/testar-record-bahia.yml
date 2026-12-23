@@ -23,12 +23,10 @@ jobs:
           import requests
           import uuid
           import base64
-          import json
           import sys
           import os
           import jwt
 
-          # ID da Record Bahia
           ID = "6a0f2ba12538ad5d3422db84"
 
           CHANNEL = base64.b64encode(
@@ -40,16 +38,15 @@ jobs:
               + CHANNEL
           )
 
-          # Endereço HLS da Record Bahia
           BASE = (
               "https://brasil.cdnsimba.com.br/"
               "bpk-tv/RecordBAHSRT/default/index.m3u8"
           )
 
-          # Originpath correto da Bahia
+          # ORIGINPATH atualizado: Record Bahia Itabuna
           ORIGINPATH = (
               "/linear/hls/pa/event/PDqx9Id8T5eqlpgdyyMWHA/"
-              "stream/35cda024-e450-4cd8-a2d6-ca303a50dc7c:"
+              "stream/383ec02e-f914-4ea0-b84c-d2a0a2fb3352:"
               "SCL2/master.m3u8"
           )
 
@@ -98,7 +95,7 @@ jobs:
               print("Erro: token não encontrado.")
               sys.exit(1)
 
-          # Validar se o token pertence à Record Bahia
+          # Conferir autorização do token
           try:
               claims = jwt.decode(
                   token,
@@ -114,13 +111,13 @@ jobs:
           uri = claims.get("uri", "")
 
           if uri != "/bpk-tv/RecordBAHSRT/default/index.m3u8":
-              print("Erro: token não autorizado para Bahia.")
+              print("Token não autorizado para Record Bahia.")
               print("URI recebida:", uri)
               sys.exit(1)
 
           print("Token autorizado para Record Bahia.")
 
-          # Montar link sem codificar o originpath
+          # Montar endereço com originpath atualizado
           link = (
               BASE
               + "?originpath="
@@ -129,7 +126,6 @@ jobs:
               + token
           )
 
-          # Enviar link atualizado ao cPanel
           destino = (
               "https://4eletrocine.top/record/atualizar_bahia.php"
           )
@@ -137,7 +133,7 @@ jobs:
           chave = os.environ.get("RECORD_UPDATE_KEY")
 
           if not chave:
-              print("Erro: Secret RECORD_UPDATE_KEY não configurado.")
+              print("Secret RECORD_UPDATE_KEY não configurado.")
               sys.exit(1)
 
           headers = {
@@ -161,13 +157,15 @@ jobs:
           try:
               resultado = envio.json()
           except Exception:
-              print("Erro: cPanel não retornou JSON válido.")
+              print("cPanel não retornou JSON válido.")
               sys.exit(1)
 
           if resultado.get("status") != "success":
-              print("Erro ao salvar link no cPanel:", resultado)
+              print("Erro ao salvar no cPanel:", resultado)
               sys.exit(1)
 
           print("Record Bahia atualizada com sucesso!")
-          print("Link fixo preservado para XCIPTV.")
+          print("Originpath Itabuna atualizado!")
+          print("Endereço fixo preservado para XCIPTV.")
+
           PY
