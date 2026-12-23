@@ -1,5 +1,5 @@
 
-name: Atualizar link Record Goiás
+name: Testar playback Record Goiás
 
 on:
   workflow_dispatch:
