@@ -1,3 +1,4 @@
+
 name: Atualizar link Record SP
 
 on:
@@ -13,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Gerar link HLS e atualizar cPanel
+      - name: Gerar e testar link Record SP
         env:
           RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
           RECORD_CHANNEL_ID: ${{ secrets.RECORD_CHANNEL_ID }}
@@ -23,6 +24,7 @@ jobs:
           import json
           import os
           import uuid
+          import re
           import urllib.request
           import urllib.error
           from urllib.parse import urlparse
@@ -30,14 +32,10 @@ jobs:
           KEY = os.environ.get("RECORD_UPDATE_KEY", "").strip()
           CHANNEL = os.environ.get("RECORD_CHANNEL_ID", "").strip()
 
-          if not KEY:
-              raise Exception("Secret RECORD_UPDATE_KEY nao configurado")
+          if not KEY or not CHANNEL:
+              raise Exception("Secrets da Record nao configurados")
 
-          if not CHANNEL:
-              raise Exception("Secret RECORD_CHANNEL_ID nao configurado")
-
-          # 1. Solicitar playback da Record
-          print("1. Solicitando novo link da Record...")
+          print("1. Solicitando playback da Record...")
 
           payload = {
               "position": 0,
@@ -76,56 +74,94 @@ jobs:
                       resposta.read().decode("utf-8")
                   )
                   print("Playback HTTP:", resposta.status)
-
           except urllib.error.HTTPError as erro:
-              print("Erro playback HTTP:", erro.code)
-              raise Exception("A Record recusou a chamada")
+              print("Playback HTTP:", erro.code)
+              raise Exception("Falha no playback da Record")
 
           if resultado.get("status") != "success":
               raise Exception("Playback sem sucesso")
 
           conteudos = resultado.get("contents", [])
 
-          if not conteudos or not conteudos[0].get("url"):
-              raise Exception("A Record nao retornou URL HLS")
+          if not conteudos:
+              raise Exception("A Record nao retornou conteudos")
 
-          url = conteudos[0]["url"]
+          # Reconhece os dois formatos
+          def formato_aceito(url):
+              p = urlparse(url)
 
-          # 2. Validar URL HLS
-          partes = urlparse(url)
+              if (
+                  p.scheme != "https"
+                  or p.hostname != "spo4.akamaized.net"
+                  or "hdnts=" not in p.query
+              ):
+                  return False
 
-          print("2. Analisando URL recebida...")
-          print("Host recebido:", partes.hostname)
-          print("Caminho recebido:", partes.path)
-          print("Parametros recebidos:", [
-              p.split("=")[0]
-              for p in partes.query.split("&")
-              if p
-          ])
+              antigo = p.path in [
+                  "/hls/live/2029736/spo4/index.m3u8",
+                  "/hls/live/2029736/spo4sjrp/index.m3u8"
+              ]
 
-          if partes.scheme != "https":
-              raise Exception("URL nao utiliza HTTPS")
+              novo = bool(re.fullmatch(
+                  r"/linear/hls/pa/event/[^/]+/stream/[^/]+:SCL2/master\.m3u8",
+                  p.path
+              ))
 
-          if (
-              not partes.hostname
-              or not partes.hostname.endswith("akamaized.net")
-          ):
-              raise Exception("Host HLS inesperado")
+              return antigo or novo
 
-          if not partes.path.endswith(".m3u8"):
-              raise Exception("Caminho nao e uma playlist M3U8")
+          # Testa as URLs recebidas pela API
+          url_escolhida = None
 
-          if "hdnts=" not in partes.query:
-              raise Exception("Token hdnts nao encontrado")
+          for item in conteudos:
+              url = item.get("url", "")
 
-          print("2. Link HLS recebido e validado.")
+              if not url or not formato_aceito(url):
+                  print("Formato de URL nao reconhecido; ignorando candidato.")
+                  continue
 
-          # 3. Enviar link ao cPanel
+              partes = urlparse(url)
+
+              if "/linear/" in partes.path:
+                  print("Formato encontrado: novo master.m3u8")
+              else:
+                  print("Formato encontrado: antigo index.m3u8")
+
+              print("2. Testando playlist...")
+
+              teste = urllib.request.Request(
+                  url,
+                  headers={
+                      "User-Agent": "Mozilla/5.0",
+                      "Accept": "*/*"
+                  }
+              )
+
+              try:
+                  with urllib.request.urlopen(teste, timeout=30) as r:
+                      amostra = r.read(4096).decode(
+                          "utf-8", errors="replace"
+                      )
+
+                      if r.status == 200 and "#EXTM3U" in amostra:
+                          url_escolhida = url
+                          print("Playlist valida e respondendo.")
+                          break
+
+                      print("Playlist nao confirmou M3U8.")
+              except Exception as erro:
+                  print("Falha no teste da playlist:", type(erro).__name__)
+
+          if not url_escolhida:
+              raise Exception(
+                  "Nenhum dos formatos recebidos passou no teste."
+              )
+
+          # Envia ao cPanel
           print("3. Enviando link ao cPanel...")
 
           corpo = json.dumps({
               "acao": "atualizar_stream",
-              "url": url
+              "url": url_escolhida
           }).encode("utf-8")
 
           envio = urllib.request.Request(
@@ -146,38 +182,28 @@ jobs:
                   )
 
                   print("cPanel HTTP:", resposta.status)
-                  print(
-                      "Content-Type:",
-                      resposta.headers.get("Content-Type")
-                  )
-                  print("Resposta:", texto[:1000])
+                  print("Content-Type:", resposta.headers.get("Content-Type"))
 
           except urllib.error.HTTPError as erro:
               texto = erro.read().decode(
                   "utf-8", errors="replace"
               )
-
               print("cPanel HTTP:", erro.code)
-              print("Resposta:", texto[:1000])
+              print("Resposta:", texto[:500])
+              raise Exception("Falha ao enviar link ao cPanel")
 
-              raise Exception("O cPanel recusou a atualizacao")
-
-          # 4. Conferir resposta
+          # Confere se o cPanel respondeu JSON
           try:
               retorno = json.loads(texto)
           except json.JSONDecodeError:
-              raise Exception("O cPanel nao devolveu JSON valido")
+              print("Resposta HTML ou nao JSON:", texto[:300])
+              raise Exception("Protecao do cPanel interceptou a requisicao")
 
           if retorno.get("status") != "Link Record atualizado":
-              raise Exception(
-                  "Atualizacao nao confirmada pelo cPanel"
-              )
+              raise Exception("cPanel nao confirmou a atualizacao")
 
           print("4. SUCESSO!")
-          print("record_sp.txt atualizado.")
-          print(
-              "Endereco fixo: "
-              "https://4eletrocine.top/record/record_sp.php"
-          )
+          print("Record SP atualizada.")
+          print("URL fixa: https://4eletrocine.top/record/record_sp.php")
 
           PY
