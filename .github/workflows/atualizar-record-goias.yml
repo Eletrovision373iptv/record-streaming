@@ -4,7 +4,7 @@ name: Atualizar link Record Goiás
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 9,21 * * *"
+    - cron: "0 */7 * * *"
 
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Gerar link HLS e atualizar cPanel
+      - name: Gerar link HLS completo e atualizar cPanel
         env:
           RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
 
@@ -25,7 +25,9 @@ jobs:
           import uuid
           import urllib.request
           import urllib.error
-          from urllib.parse import urlparse, parse_qs
+          from urllib.parse import (
+              urlparse, parse_qs, urlencode
+          )
 
           KEY = os.environ.get("RECORD_UPDATE_KEY", "").strip()
 
@@ -34,8 +36,7 @@ jobs:
           if not KEY:
               raise Exception("Secret RECORD_UPDATE_KEY nao configurado")
 
-          # 1. Solicitar playback da Record Goiás
-          print("1. Solicitando novo link da Record Goiás...")
+          print("1. Solicitando playback da Record Goiás...")
 
           payload = {
               "position": 0,
@@ -89,7 +90,6 @@ jobs:
 
           url = conteudos[0]["url"]
 
-          # 2. Validar URL da Record Goiás
           partes = urlparse(url)
           parametros = parse_qs(partes.query)
 
@@ -99,18 +99,78 @@ jobs:
               or partes.path != "/bpk-tv/RecordGoiSRT/default/index.m3u8"
               or not parametros.get("auth")
           ):
-              raise Exception("URL HLS da Record Goiás inesperada")
+              raise Exception("URL HLS inesperada")
 
-          print("2. Link HLS recebido e validado.")
+          auth = parametros["auth"][0]
+
+          # Procurar o originpath completo no retorno da API.
+          def procurar_originpath(obj):
+              if isinstance(obj, dict):
+                  for valor in obj.values():
+                      encontrado = procurar_originpath(valor)
+                      if encontrado:
+                          return encontrado
+
+              elif isinstance(obj, list):
+                  for valor in obj:
+                      encontrado = procurar_originpath(valor)
+                      if encontrado:
+                          return encontrado
+
+              elif isinstance(obj, str):
+                  texto = obj.strip()
+
+                  if texto.startswith("https://"):
+                      query = parse_qs(urlparse(texto).query)
+                      candidatos = query.get("originpath", [])
+                      for candidato in candidatos:
+                          if (
+                              "/stream/" in candidato
+                              and "master.m3u8" in candidato
+                          ):
+                              return candidato
+
+                  if (
+                      texto.startswith("/linear/hls/")
+                      and "/stream/" in texto
+                      and "master.m3u8" in texto
+                  ):
+                      return texto
+
+              return None
+
+          originpath = procurar_originpath(resultado)
+
+          if not originpath:
+              print("A API retornou a URL basica, mas nao informou o originpath completo.")
+              print("Campos recebidos em contents[0]:")
+              print(list(conteudos[0].keys()))
+              raise Exception(
+                  "Originpath dinamico nao encontrado. "
+                  "Nenhum link incompleto foi gravado."
+              )
+
+          # Montar a URL completa com originpath e auth.
+          url_final = (
+              "https://brasil.cdnsimba.com.br"
+              "/bpk-tv/RecordGoiSRT/default/index.m3u8?"
+              + urlencode({
+                  "originpath": originpath,
+                  "auth": auth
+              })
+          )
+
+          print("2. Link completo montado.")
           print("Dominio:", partes.hostname)
-          print("Caminho:", partes.path)
+          print("Originpath completo encontrado.")
+          print("Token de autorizacao recebido.")
 
-          # 3. Enviar link ao cPanel
+          # Enviar ao cPanel.
           print("3. Enviando link ao cPanel...")
 
           corpo = json.dumps({
               "acao": "atualizar_stream",
-              "url": url
+              "url": url_final
           }).encode("utf-8")
 
           envio = urllib.request.Request(
@@ -131,40 +191,27 @@ jobs:
                   )
 
                   print("cPanel HTTP:", resposta.status)
-                  print(
-                      "Content-Type:",
-                      resposta.headers.get("Content-Type")
-                  )
+                  print("Content-Type:", resposta.headers.get("Content-Type"))
 
           except urllib.error.HTTPError as erro:
               texto = erro.read().decode(
                   "utf-8", errors="replace"
               )
-
               print("cPanel HTTP:", erro.code)
               print("Resposta:", texto[:500])
-
               raise Exception("O cPanel recusou a atualizacao")
 
-          # 4. Conferir resposta do cPanel
           try:
               retorno = json.loads(texto)
           except json.JSONDecodeError:
-              raise Exception(
-                  "O cPanel nao devolveu JSON valido. "
-                  "Verifique a protecao antibot."
-              )
+              raise Exception("O cPanel nao devolveu JSON valido")
 
           if retorno.get("status") != "success":
-              raise Exception(
-                  "Atualizacao nao confirmada pelo cPanel"
-              )
+              raise Exception("Atualizacao nao confirmada pelo cPanel")
 
           print("4. SUCESSO!")
-          print("record_goias.txt atualizado.")
-          print(
-              "Endereco fixo: "
-              "https://4eletrocine.top/record/record_goias.php"
-          )
+          print("record_goias.txt atualizado com a URL completa.")
+          print("Endereco fixo:")
+          print("https://4eletrocine.top/record/record_goias.php")
 
           PY
