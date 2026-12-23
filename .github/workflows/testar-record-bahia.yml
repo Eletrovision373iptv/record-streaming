@@ -1,0 +1,117 @@
+
+name: Testar playback Record Bahia
+
+on:
+  workflow_dispatch:
+
+jobs:
+  testar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Consultar playback da Record Bahia
+        run: |
+          python3 - <<'PY'
+          import requests
+          import uuid
+          import base64
+          import json
+          from urllib.parse import urlparse, parse_qs
+          from datetime import datetime, timezone
+
+          ID = "6a0f2ba12538ad5d3422db84"
+
+          CHANNEL = base64.b64encode(
+              f"channel#r7.com#{ID}".encode()
+          ).decode()
+
+          API = (
+              "https://api-playback.recordplus.com/v1/playback/"
+              + CHANNEL
+          )
+
+          payload = {
+              "position": 0,
+              "eventType": "play",
+              "sessionId": str(uuid.uuid4()),
+              "appName": "Record Web",
+              "appVersion": "0.15.1",
+              "assetId": CHANNEL,
+              "assetType": "channel",
+              "device": {"deviceId": str(uuid.uuid4())},
+              "platform": "web",
+              "source": "jwx"
+          }
+
+          print("Consultando Record Bahia...")
+          print("Asset ID:", ID)
+
+          r = requests.post(
+              API,
+              json=payload,
+              headers={
+                  "Content-Type": "application/json",
+                  "Accept": "application/json"
+              },
+              timeout=30
+          )
+
+          print("Playback HTTP:", r.status_code)
+          r.raise_for_status()
+
+          dados = r.json()
+
+          print("Status:", dados.get("status"))
+
+          if dados.get("status") != "success":
+              raise Exception("Playback não retornou sucesso.")
+
+          esperado = "/bpk-tv/RecordBAHSRT/default/index.m3u8"
+          encontrado = False
+
+          for item in dados.get("contents", []):
+              url = item.get("url", "")
+              auth = parse_qs(
+                  urlparse(url).query
+              ).get("auth")
+
+              if not auth:
+                  continue
+
+              token = auth[0]
+              partes = token.split(".")
+
+              if len(partes) != 3:
+                  continue
+
+              payload_jwt = partes[1]
+              payload_jwt += "=" * (-len(payload_jwt) % 4)
+
+              claims = json.loads(
+                  base64.urlsafe_b64decode(payload_jwt)
+              )
+
+              uri = claims.get("uri")
+              exp = claims.get("exp")
+
+              print("URI autorizada:", uri)
+
+              if exp:
+                  data = datetime.fromtimestamp(
+                      exp, timezone.utc
+                  )
+                  print("Expiração UTC:", data.isoformat())
+
+              if uri == esperado:
+                  encontrado = True
+                  print("SUCESSO: token autorizado para Record Bahia!")
+                  break
+
+          if not encontrado:
+              raise Exception(
+                  "O playback não forneceu token autorizado "
+                  "para RecordBAHSRT."
+              )
+
+          print("Teste de autorização concluído.")
+          PY
