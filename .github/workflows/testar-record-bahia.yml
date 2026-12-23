@@ -1,24 +1,34 @@
 
-name: Testar playback Record Bahia
+name: Atualizar token Record Bahia
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "0 9,21 * * *"
 
 jobs:
-  testar:
+  atualizar:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Consultar playback da Record Bahia
+      - name: Instalar dependências
+        run: |
+          python3 -m pip install requests PyJWT
+
+      - name: Consultar playback e atualizar Record Bahia
+        env:
+          RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
         run: |
           python3 - <<'PY'
           import requests
           import uuid
           import base64
           import json
-          from urllib.parse import urlparse, parse_qs
-          from datetime import datetime, timezone
+          import sys
+          import os
+          import jwt
 
+          # ID da Record Bahia
           ID = "6a0f2ba12538ad5d3422db84"
 
           CHANNEL = base64.b64encode(
@@ -30,6 +40,21 @@ jobs:
               + CHANNEL
           )
 
+          # Endereço HLS da Record Bahia
+          BASE = (
+              "https://brasil.cdnsimba.com.br/"
+              "bpk-tv/RecordBAHSRT/default/index.m3u8"
+          )
+
+          # Originpath correto da Bahia
+          ORIGINPATH = (
+              "/linear/hls/pa/event/PDqx9Id8T5eqlpgdyyMWHA/"
+              "stream/35cda024-e450-4cd8-a2d6-ca303a50dc7c:"
+              "SCL2/master.m3u8"
+          )
+
+          print("Consultando Record Bahia...")
+
           payload = {
               "position": 0,
               "eventType": "play",
@@ -38,80 +63,111 @@ jobs:
               "appVersion": "0.15.1",
               "assetId": CHANNEL,
               "assetType": "channel",
-              "device": {"deviceId": str(uuid.uuid4())},
+              "device": {
+                  "deviceId": str(uuid.uuid4())
+              },
               "platform": "web",
               "source": "jwx"
           }
 
-          print("Consultando Record Bahia...")
-          print("Asset ID:", ID)
-
-          r = requests.post(
+          response = requests.post(
               API,
               json=payload,
-              headers={
-                  "Content-Type": "application/json",
-                  "Accept": "application/json"
-              },
               timeout=30
           )
 
-          print("Playback HTTP:", r.status_code)
-          r.raise_for_status()
+          print("Playback HTTP:", response.status_code)
+          response.raise_for_status()
 
-          dados = r.json()
+          data = response.json()
 
-          print("Status:", dados.get("status"))
+          if data.get("status") != "success":
+              print("Erro: playback não retornou sucesso.")
+              sys.exit(1)
 
-          if dados.get("status") != "success":
-              raise Exception("Playback não retornou sucesso.")
+          token = None
 
-          esperado = "/bpk-tv/RecordBAHSRT/default/index.m3u8"
-          encontrado = False
-
-          for item in dados.get("contents", []):
+          for item in data.get("contents", []):
               url = item.get("url", "")
-              auth = parse_qs(
-                  urlparse(url).query
-              ).get("auth")
 
-              if not auth:
-                  continue
-
-              token = auth[0]
-              partes = token.split(".")
-
-              if len(partes) != 3:
-                  continue
-
-              payload_jwt = partes[1]
-              payload_jwt += "=" * (-len(payload_jwt) % 4)
-
-              claims = json.loads(
-                  base64.urlsafe_b64decode(payload_jwt)
-              )
-
-              uri = claims.get("uri")
-              exp = claims.get("exp")
-
-              print("URI autorizada:", uri)
-
-              if exp:
-                  data = datetime.fromtimestamp(
-                      exp, timezone.utc
-                  )
-                  print("Expiração UTC:", data.isoformat())
-
-              if uri == esperado:
-                  encontrado = True
-                  print("SUCESSO: token autorizado para Record Bahia!")
+              if "auth=" in url:
+                  token = url.split("auth=", 1)[1].split("&", 1)[0]
                   break
 
-          if not encontrado:
-              raise Exception(
-                  "O playback não forneceu token autorizado "
-                  "para RecordBAHSRT."
-              )
+          if not token:
+              print("Erro: token não encontrado.")
+              sys.exit(1)
 
-          print("Teste de autorização concluído.")
+          # Validar se o token pertence à Record Bahia
+          try:
+              claims = jwt.decode(
+                  token,
+                  options={
+                      "verify_signature": False,
+                      "verify_exp": False
+                  }
+              )
+          except Exception as erro:
+              print("Erro ao analisar token:", str(erro))
+              sys.exit(1)
+
+          uri = claims.get("uri", "")
+
+          if uri != "/bpk-tv/RecordBAHSRT/default/index.m3u8":
+              print("Erro: token não autorizado para Bahia.")
+              print("URI recebida:", uri)
+              sys.exit(1)
+
+          print("Token autorizado para Record Bahia.")
+
+          # Montar link sem codificar o originpath
+          link = (
+              BASE
+              + "?originpath="
+              + ORIGINPATH
+              + "&auth="
+              + token
+          )
+
+          # Enviar link atualizado ao cPanel
+          destino = (
+              "https://4eletrocine.top/record/atualizar_bahia.php"
+          )
+
+          chave = os.environ.get("RECORD_UPDATE_KEY")
+
+          if not chave:
+              print("Erro: Secret RECORD_UPDATE_KEY não configurado.")
+              sys.exit(1)
+
+          headers = {
+              "X-RECORD-KEY": chave,
+              "Content-Type": "application/json"
+          }
+
+          envio = requests.post(
+              destino,
+              json={
+                  "acao": "atualizar_stream",
+                  "url": link
+              },
+              headers=headers,
+              timeout=30
+          )
+
+          print("Resposta cPanel HTTP:", envio.status_code)
+          envio.raise_for_status()
+
+          try:
+              resultado = envio.json()
+          except Exception:
+              print("Erro: cPanel não retornou JSON válido.")
+              sys.exit(1)
+
+          if resultado.get("status") != "success":
+              print("Erro ao salvar link no cPanel:", resultado)
+              sys.exit(1)
+
+          print("Record Bahia atualizada com sucesso!")
+          print("Link fixo preservado para XCIPTV.")
           PY
