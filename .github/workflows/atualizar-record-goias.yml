@@ -1,42 +1,32 @@
 
-name: Atualizar link Record Goiás
+name: Testar token novo Record Goiás
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "0 */7 * * *"
-
-permissions:
-  contents: read
 
 jobs:
-  atualizar:
+  testar:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Gerar link HLS completo e atualizar cPanel
-        env:
-          RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
-
+      - name: Obter novo token do playback
         run: |
-          python - <<'PY'
-          import json
-          import os
+          python3 - <<'PY'
+          import requests
           import uuid
-          import urllib.request
-          import urllib.error
-          from urllib.parse import (
-              urlparse, parse_qs, urlencode
-          )
-
-          KEY = os.environ.get("RECORD_UPDATE_KEY", "").strip()
+          import json
+          from urllib.parse import urlparse, parse_qs, urlencode
 
           CHANNEL = "Y2hhbm5lbCNyNy5jb20jNmEwY2EzMTMwZThlZDI1OTYyZjE4YjY4"
 
-          if not KEY:
-              raise Exception("Secret RECORD_UPDATE_KEY nao configurado")
+          ORIGINPATH = (
+              "/linear/hls/pa/event/"
+              "jcO6XysTROyjK_h5GuglJQ/"
+              "stream/312691df-e8ac-4788-8252-36b00e41dcc4:SCL2/"
+              "master.m3u8"
+          )
 
-          print("1. Solicitando playback da Record Goiás...")
+          API = "https://api-playback.recordplus.com/v1/playback/" + CHANNEL
 
           payload = {
               "position": 0,
@@ -53,165 +43,51 @@ jobs:
               "source": "jwx"
           }
 
-          destino = (
-              "https://api-playback.recordplus.com/v1/playback/"
-              + CHANNEL
-          )
-
-          req = urllib.request.Request(
-              destino,
-              data=json.dumps(payload).encode("utf-8"),
+          resposta = requests.post(
+              API,
+              json=payload,
               headers={
                   "Content-Type": "application/json",
-                  "Accept": "application/json",
-                  "User-Agent": "Mozilla/5.0"
+                  "Accept": "application/json"
               },
-              method="POST"
+              timeout=30
           )
 
-          try:
-              with urllib.request.urlopen(req, timeout=60) as resposta:
-                  resultado = json.loads(
-                      resposta.read().decode("utf-8")
-                  )
-                  print("Playback HTTP:", resposta.status)
+          print("Playback HTTP:", resposta.status_code)
+          resposta.raise_for_status()
 
-          except urllib.error.HTTPError as erro:
-              print("Erro playback HTTP:", erro.code)
-              raise Exception("A Record recusou a chamada")
+          dados = resposta.json()
 
-          if resultado.get("status") != "success":
-              raise Exception("Playback sem sucesso")
+          print("Status:", dados.get("status"))
 
-          conteudos = resultado.get("contents", [])
+          conteudos = dados.get("contents", [])
 
-          if not conteudos or not conteudos[0].get("url"):
-              raise Exception("A Record nao retornou URL HLS")
+          if not conteudos:
+              raise Exception("Playback não retornou contents.")
 
-          url = conteudos[0]["url"]
+          token = None
 
-          partes = urlparse(url)
-          parametros = parse_qs(partes.query)
+          for item in conteudos:
+              url = item.get("url", "")
+              auth = parse_qs(urlparse(url).query).get("auth")
 
-          if (
-              partes.scheme != "https"
-              or partes.hostname != "brasil.cdnsimba.com.br"
-              or partes.path != "/bpk-tv/RecordGoiSRT/default/index.m3u8"
-              or not parametros.get("auth")
-          ):
-              raise Exception("URL HLS inesperada")
+              if auth and auth[0]:
+                  token = auth[0]
+                  break
 
-          auth = parametros["auth"][0]
+          if not token:
+              print(json.dumps(dados, indent=2)[:3000])
+              raise Exception("Não encontrei o parâmetro auth no playback.")
 
-          # Procurar o originpath completo no retorno da API.
-          def procurar_originpath(obj):
-              if isinstance(obj, dict):
-                  for valor in obj.values():
-                      encontrado = procurar_originpath(valor)
-                      if encontrado:
-                          return encontrado
+          base = "https://brasil.cdnsimba.com.br/bpk-tv/RecordGoiSRT/default/index.m3u8"
 
-              elif isinstance(obj, list):
-                  for valor in obj:
-                      encontrado = procurar_originpath(valor)
-                      if encontrado:
-                          return encontrado
+          link = base + "?" + urlencode({
+              "originpath": ORIGINPATH,
+              "auth": token
+          })
 
-              elif isinstance(obj, str):
-                  texto = obj.strip()
+          print("\nNOVO LINK PARA TESTE NO VLC:")
+          print(link)
 
-                  if texto.startswith("https://"):
-                      query = parse_qs(urlparse(texto).query)
-                      candidatos = query.get("originpath", [])
-                      for candidato in candidatos:
-                          if (
-                              "/stream/" in candidato
-                              and "master.m3u8" in candidato
-                          ):
-                              return candidato
-
-                  if (
-                      texto.startswith("/linear/hls/")
-                      and "/stream/" in texto
-                      and "master.m3u8" in texto
-                  ):
-                      return texto
-
-              return None
-
-          originpath = procurar_originpath(resultado)
-
-          if not originpath:
-              print("A API retornou a URL basica, mas nao informou o originpath completo.")
-              print("Campos recebidos em contents[0]:")
-              print(list(conteudos[0].keys()))
-              raise Exception(
-                  "Originpath dinamico nao encontrado. "
-                  "Nenhum link incompleto foi gravado."
-              )
-
-          # Montar a URL completa com originpath e auth.
-          url_final = (
-              "https://brasil.cdnsimba.com.br"
-              "/bpk-tv/RecordGoiSRT/default/index.m3u8?"
-              + urlencode({
-                  "originpath": originpath,
-                  "auth": auth
-              })
-          )
-
-          print("2. Link completo montado.")
-          print("Dominio:", partes.hostname)
-          print("Originpath completo encontrado.")
-          print("Token de autorizacao recebido.")
-
-          # Enviar ao cPanel.
-          print("3. Enviando link ao cPanel...")
-
-          corpo = json.dumps({
-              "acao": "atualizar_stream",
-              "url": url_final
-          }).encode("utf-8")
-
-          envio = urllib.request.Request(
-              "https://4eletrocine.top/record/atualizar_goias.php",
-              data=corpo,
-              headers={
-                  "Content-Type": "application/json",
-                  "X-RECORD-KEY": KEY,
-                  "User-Agent": "Mozilla/5.0"
-              },
-              method="POST"
-          )
-
-          try:
-              with urllib.request.urlopen(envio, timeout=60) as resposta:
-                  texto = resposta.read().decode(
-                      "utf-8", errors="replace"
-                  )
-
-                  print("cPanel HTTP:", resposta.status)
-                  print("Content-Type:", resposta.headers.get("Content-Type"))
-
-          except urllib.error.HTTPError as erro:
-              texto = erro.read().decode(
-                  "utf-8", errors="replace"
-              )
-              print("cPanel HTTP:", erro.code)
-              print("Resposta:", texto[:500])
-              raise Exception("O cPanel recusou a atualizacao")
-
-          try:
-              retorno = json.loads(texto)
-          except json.JSONDecodeError:
-              raise Exception("O cPanel nao devolveu JSON valido")
-
-          if retorno.get("status") != "success":
-              raise Exception("Atualizacao nao confirmada pelo cPanel")
-
-          print("4. SUCESSO!")
-          print("record_goias.txt atualizado com a URL completa.")
-          print("Endereco fixo:")
-          print("https://4eletrocine.top/record/record_goias.php")
-
+          print("\nToken obtido com sucesso.")
           PY
