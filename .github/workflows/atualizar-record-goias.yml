@@ -1,4 +1,3 @@
-
 name: Atualizar token Record Goiás
 
 on:
@@ -9,31 +8,26 @@ on:
 jobs:
   atualizar:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Obter token e atualizar cPanel
+      - name: Instalar dependências
+        run: python3 -m pip install requests PyJWT
+
+      - name: Consultar playback e atualizar Record Goiás
         env:
           RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
         run: |
           python3 - <<'PY'
-          import requests
-          import uuid
           import os
-          from urllib.parse import urlparse, parse_qs
+          import sys
+          import uuid
+          import requests
+          import jwt
 
           CHANNEL = "Y2hhbm5lbCNyNy5jb20jNmEwY2EzMTMwZThlZDI1OTYyZjE4YjY4"
-
-          ORIGINPATH = (
-              "/linear/hls/pa/event/"
-              "jcO6XysTROyjK_h5GuglJQ/"
-              "stream/312691df-e8ac-4788-8252-36b00e41dcc4:SCL2/"
-              "master.m3u8"
-          )
-
-          API = (
-              "https://api-playback.recordplus.com/v1/playback/"
-              + CHANNEL
-          )
+          API = "https://api-playback.recordplus.com/v1/playback/" + CHANNEL
+          BASE = "https://brasil.cdnsimba.com.br/bpk-tv/RecordGoiSRT/default/index.m3u8"
+          ORIGINPATH = "/linear/hls/pa/event/jcO6XysTROyjK_h5GuglJQ/stream/0393b8ae-625d-4d96-8abe-4150382b5f20:SCL2/master.m3u8"
+          EXPECTED_URI = "/bpk-tv/RecordGoiSRT/default/index.m3u8"
 
           payload = {
               "position": 0,
@@ -43,89 +37,58 @@ jobs:
               "appVersion": "0.15.1",
               "assetId": CHANNEL,
               "assetType": "channel",
-              "device": {
-                  "deviceId": str(uuid.uuid4())
-              },
+              "device": {"deviceId": str(uuid.uuid4())},
               "platform": "web",
               "source": "jwx"
           }
 
-          print("Consultando playback da Record Goiás...")
+          print("Consultando Record Goiás...")
+          response = requests.post(API, json=payload, timeout=30)
+          print("Playback HTTP:", response.status_code)
+          response.raise_for_status()
+          data = response.json()
 
-          resposta = requests.post(
-              API,
-              json=payload,
-              headers={
-                  "Content-Type": "application/json",
-                  "Accept": "application/json"
-              },
-              timeout=30
-          )
-
-          print("Playback HTTP:", resposta.status_code)
-          resposta.raise_for_status()
-
-          dados = resposta.json()
-
-          if dados.get("status") != "success":
-              raise Exception("Playback não retornou sucesso.")
+          if data.get("status") != "success":
+              raise SystemExit("Playback não retornou sucesso.")
 
           token = None
-
-          for item in dados.get("contents", []):
+          for item in data.get("contents", []):
               url = item.get("url", "")
-              auth = parse_qs(urlparse(url).query).get("auth")
-
-              if auth and auth[0]:
-                  token = auth[0]
+              if "auth=" in url:
+                  token = url.split("auth=", 1)[1].split("&", 1)[0]
                   break
 
           if not token:
-              raise Exception("Token auth não encontrado.")
+              raise SystemExit("Token não encontrado.")
 
-          base = (
-              "https://brasil.cdnsimba.com.br/"
-              "bpk-tv/RecordGoiSRT/default/index.m3u8"
+          claims = jwt.decode(
+              token,
+              options={"verify_signature": False, "verify_exp": False}
           )
 
-          # Mantém o originpath sem codificação
-          link = base + "?originpath=" + ORIGINPATH + "&auth=" + token
+          if claims.get("uri") != EXPECTED_URI:
+              raise SystemExit("Token não autorizado para esta afiliada.")
 
-          print("Novo token obtido.")
-          print("Originpath mantido sem codificação.")
-          print("Enviando link ao cPanel...")
+          link = BASE + "?originpath=" + ORIGINPATH + "&auth=" + token
 
-          chave = os.environ.get("RECORD_UPDATE_KEY")
+          key = os.environ.get("RECORD_UPDATE_KEY")
+          if not key:
+              raise SystemExit("Secret RECORD_UPDATE_KEY não configurado.")
 
-          if not chave:
-              raise Exception("Secret RECORD_UPDATE_KEY não configurado.")
-
+          destino = "https://4eletrocine.top/record/atualizar_goias.php"
           envio = requests.post(
-              "https://4eletrocine.top/record/atualizar_goias.php",
-              json={
-                  "acao": "atualizar_stream",
-                  "url": link
-              },
-              headers={
-                  "Content-Type": "application/json",
-                  "X-RECORD-KEY": chave
-              },
+              destino,
+              json={"acao": "atualizar_stream", "url": link},
+              headers={"X-RECORD-KEY": key, "Content-Type": "application/json"},
               timeout=30
           )
-
-          print("cPanel HTTP:", envio.status_code)
-          print("Resposta:", envio.text[:1000])
-
+          print("Resposta cPanel HTTP:", envio.status_code)
           envio.raise_for_status()
 
-          try:
-              resultado = envio.json()
-          except Exception:
-              raise Exception("cPanel não devolveu JSON válido.")
-
+          resultado = envio.json()
           if resultado.get("status") != "success":
-              raise Exception("cPanel não confirmou a gravação.")
+              raise SystemExit("cPanel não confirmou a gravação.")
 
-          print("Record Goiás atualizado com sucesso!")
-          print("Arquivo record_goias.txt atualizado.")
+          print("Record Goiás atualizada com sucesso!")
+          print("URL fixa: https://4eletrocine.top/record/record_goias.php")
           PY

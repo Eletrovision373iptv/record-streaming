@@ -1,0 +1,94 @@
+name: Atualizar token Record Bauru
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 9,21 * * *"
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Instalar dependências
+        run: python3 -m pip install requests PyJWT
+
+      - name: Consultar playback e atualizar Record Bauru
+        env:
+          RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import sys
+          import uuid
+          import requests
+          import jwt
+
+          CHANNEL = "Y2hhbm5lbCNyNy5jb20jNmEwZTM2ZGUzYTJjMzgyNzEyMDA4ZmJl"
+          API = "https://api-playback.recordplus.com/v1/playback/" + CHANNEL
+          BASE = "https://brasil.cdnsimba.com.br/bpk-tv/RecordBAUSRT/default/index.m3u8"
+          ORIGINPATH = "/linear/hls/pa/event/SD69Ine7SSqiW5rbmBEpIA/stream/8a7b95da-143a-4ed4-bc80-8d3fbfeafa26:SCL2/master.m3u8"
+          EXPECTED_URI = "/bpk-tv/RecordBAUSRT/default/index.m3u8"
+
+          payload = {
+              "position": 0,
+              "eventType": "play",
+              "sessionId": str(uuid.uuid4()),
+              "appName": "Record Web",
+              "appVersion": "0.15.1",
+              "assetId": CHANNEL,
+              "assetType": "channel",
+              "device": {"deviceId": str(uuid.uuid4())},
+              "platform": "web",
+              "source": "jwx"
+          }
+
+          print("Consultando Record Bauru...")
+          response = requests.post(API, json=payload, timeout=30)
+          print("Playback HTTP:", response.status_code)
+          response.raise_for_status()
+          data = response.json()
+
+          if data.get("status") != "success":
+              raise SystemExit("Playback não retornou sucesso.")
+
+          token = None
+          for item in data.get("contents", []):
+              url = item.get("url", "")
+              if "auth=" in url:
+                  token = url.split("auth=", 1)[1].split("&", 1)[0]
+                  break
+
+          if not token:
+              raise SystemExit("Token não encontrado.")
+
+          claims = jwt.decode(
+              token,
+              options={"verify_signature": False, "verify_exp": False}
+          )
+
+          if claims.get("uri") != EXPECTED_URI:
+              raise SystemExit("Token não autorizado para esta afiliada.")
+
+          link = BASE + "?originpath=" + ORIGINPATH + "&auth=" + token
+
+          key = os.environ.get("RECORD_UPDATE_KEY")
+          if not key:
+              raise SystemExit("Secret RECORD_UPDATE_KEY não configurado.")
+
+          destino = "https://4eletrocine.top/record/atualizar_bauru.php"
+          envio = requests.post(
+              destino,
+              json={"acao": "atualizar_stream", "url": link},
+              headers={"X-RECORD-KEY": key, "Content-Type": "application/json"},
+              timeout=30
+          )
+          print("Resposta cPanel HTTP:", envio.status_code)
+          envio.raise_for_status()
+
+          resultado = envio.json()
+          if resultado.get("status") != "success":
+              raise SystemExit("cPanel não confirmou a gravação.")
+
+          print("Record Bauru atualizada com sucesso!")
+          print("URL fixa: https://4eletrocine.top/record/record_bauru.php")
+          PY
