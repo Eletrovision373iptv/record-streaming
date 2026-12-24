@@ -1,42 +1,78 @@
 
-name: Atualizar token Record Vitória
+name: Atualizar Record Vitória
 
 on:
   workflow_dispatch:
   schedule:
     - cron: "0 9,21 * * *"
 
-permissions:
-  contents: read
-
 jobs:
   atualizar:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Instalar dependências
-        run: python3 -m pip install requests PyJWT
-
-      - name: Consultar playback e atualizar Vitória
+      - name: Consultar Record Vitória e atualizar link
         env:
           RECORD_UPDATE_KEY: ${{ secrets.RECORD_UPDATE_KEY }}
         run: |
-          python3 - <<'PY'
-          import os
-          import uuid
-          import re
+          python - <<'PY'
           import requests
-          import jwt
-          from urllib.parse import urlparse, parse_qs
+          import uuid
+          import json
+          import os
+          import base64
+          import re
+          from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 
           CHANNEL = "Y2hhbm5lbCNyNy5jb20jNmEwZTBjMTkzYTJjMzgyNzEyMDA4ZDc0"
-
-          API = "https://api-playback.recordplus.com/v1/playback/" + CHANNEL
-
-          HOST = "brasil.cdnsimba.com.br"
           PATH = "/bpk-tv/RecordVITSRT/default/index.m3u8"
 
-          DESTINO = "https://4eletrocine.top/record/atualizar_vitoria.php"
+          API = "https://api-playback.recordplus.com/v1/playback/" + CHANNEL
+          UPDATE_URL = "https://4eletrocine.top/record/atualizar_vitoria.php"
+          KEY = os.environ["RECORD_UPDATE_KEY"]
+
+          def decode_jwt(token):
+              try:
+                  parts = token.split(".")
+                  payload = parts[1]
+                  payload += "=" * (-len(payload) % 4)
+                  return json.loads(base64.urlsafe_b64decode(payload))
+              except Exception:
+                  return {}
+
+          def inspect(obj, found, level=0):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      key = str(k).lower()
+
+                      if "originpath" in key and isinstance(v, str):
+                          if v.startswith("/"):
+                              found.append(v)
+
+                      if isinstance(v, (dict, list)):
+                          inspect(v, found, level + 1)
+
+                      elif isinstance(v, str):
+                          if v.startswith("http"):
+                              p = urlparse(v)
+                              q = parse_qs(p.query)
+                              print("URL encontrada:")
+                              print("  Host:", p.netloc)
+                              print("  Caminho:", p.path)
+                              print("  Parâmetros:", list(q.keys()))
+
+                              for auth in q.get("auth", []):
+                                  claims = decode_jwt(auth)
+                                  print("  Claims do token:", list(claims.keys()))
+                                  if "exp" in claims:
+                                      print("  Expiração:", claims["exp"])
+
+                          elif "originpath" in key:
+                              print("Campo originpath encontrado, mas formato inesperado.")
+
+              elif isinstance(obj, list):
+                  for item in obj:
+                      inspect(item, found, level + 1)
 
           payload = {
               "position": 0,
@@ -46,11 +82,16 @@ jobs:
               "appVersion": "0.15.1",
               "assetId": CHANNEL,
               "assetType": "channel",
-              "device": {
-                  "deviceId": str(uuid.uuid4())
-              },
+              "device": {"deviceId": str(uuid.uuid4())},
               "platform": "web",
               "source": "jwx"
+          }
+
+          headers = {
+              "Accept": "application/json",
+              "Content-Type": "application/json",
+              "Origin": "https://www.recordplus.com",
+              "Referer": "https://www.recordplus.com/"
           }
 
           print("Consultando Record Vitória...")
@@ -58,119 +99,110 @@ jobs:
           response = requests.post(
               API,
               json=payload,
+              headers=headers,
               timeout=30
           )
 
           print("Playback HTTP:", response.status_code)
-          response.raise_for_status()
+
+          if response.status_code != 201:
+              raise SystemExit("Erro na API de playback.")
 
           data = response.json()
 
-          if data.get("status") != "success":
-              raise SystemExit("Playback não retornou sucesso.")
+          print("Campos principais:", list(data.keys()))
 
-          link = None
+          found_paths = []
+          inspect(data, found_paths)
 
-          for item in data.get("contents", []):
-              url = item.get("url", "")
+          # Procura URL Simba com auth na resposta.
+          candidates = []
 
-              if not isinstance(url, str):
-                  continue
+          def find_urls(obj):
+              if isinstance(obj, dict):
+                  for v in obj.values():
+                      find_urls(v)
+              elif isinstance(obj, list):
+                  for v in obj:
+                      find_urls(v)
+              elif isinstance(obj, str) and obj.startswith("http"):
+                  p = urlparse(obj)
+                  q = parse_qs(p.query)
+                  if "brasil.cdnsimba.com.br" in p.netloc and q.get("auth"):
+                      candidates.append(obj)
 
-              parsed = urlparse(url)
-              params = parse_qs(parsed.query)
+          find_urls(data)
 
-              print(
-                  "Candidato:",
-                  parsed.hostname,
-                  parsed.path,
-                  "originpath:",
-                  "sim" if "originpath" in params else "não",
-                  "auth:",
-                  "sim" if "auth" in params else "não"
+          if not candidates:
+              raise SystemExit("A API não retornou URL Simba com auth.")
+
+          base_url = candidates[0]
+          parsed = urlparse(base_url)
+          query = parse_qs(parsed.query)
+
+          originpath = None
+
+          # Primeiro procura originpath em qualquer campo da resposta.
+          for path in found_paths:
+              if path.startswith("/linear/hls/"):
+                  originpath = path
+                  break
+
+          # Também verifica campos de texto que contenham originpath.
+          if not originpath:
+              raw = json.dumps(data)
+              match = re.search(
+                  r'(/linear/hls/[^"\\\s]+)',
+                  raw
               )
+              if match:
+                  originpath = match.group(1)
 
-              if parsed.scheme != "https":
-                  continue
+          if not originpath:
+              print("A resposta não trouxe originpath.")
+              print("Nenhuma URL antiga será reutilizada.")
+              raise SystemExit(1)
 
-              if parsed.hostname != HOST or parsed.path != PATH:
-                  continue
+          if "auth" not in query:
+              raise SystemExit("A URL Simba não contém auth.")
 
-              origins = params.get("originpath", [])
-              tokens = params.get("auth", [])
+          query["originpath"] = [originpath]
 
-              if not origins or not tokens:
-                  continue
+          final_url = urlunparse((
+              parsed.scheme,
+              parsed.netloc,
+              parsed.path,
+              parsed.params,
+              urlencode(query, doseq=True),
+              parsed.fragment
+          ))
 
-              originpath = origins[0]
-              token = tokens[0]
+          print("URL Simba montada.")
+          print("Host:", parsed.netloc)
+          print("Caminho:", parsed.path)
+          print("Originpath encontrado:", True)
+          print("Token presente:", True)
 
-              origin_url = urlparse(originpath)
-              caminho = origin_url.path
+          print("Enviando link para o cPanel...")
 
-              if not re.fullmatch(
-                  r"/linear/hls/pa/event/[^/]+/stream/[0-9a-fA-F-]+:SCL2/master\.m3u8",
-                  caminho
-              ):
-                  continue
-
-              try:
-                  claims = jwt.decode(
-                      token,
-                      options={
-                          "verify_signature": False,
-                          "verify_exp": False,
-                          "verify_aud": False
-                      }
-                  )
-              except Exception:
-                  continue
-
-              if claims.get("uri") != PATH:
-                  continue
-
-              if not claims.get("exp"):
-                  continue
-
-              link = url
-              break
-
-          if not link:
-              raise SystemExit(
-                  "A API não forneceu a URL Simba completa da Vitória. "
-                  "Nenhum link antigo foi reutilizado."
-              )
-
-          print("URL Simba completa encontrada.")
-          print("UUID e originpath dinâmicos identificados.")
-          print("Token válido estruturalmente.")
-
-          key = os.environ.get("RECORD_UPDATE_KEY")
-
-          if not key:
-              raise SystemExit("Secret RECORD_UPDATE_KEY não configurado.")
-
-          envio = requests.post(
-              DESTINO,
+          update = requests.post(
+              UPDATE_URL,
               json={
                   "acao": "atualizar_stream",
-                  "url": link
+                  "url": final_url
               },
               headers={
-                  "X-RECORD-KEY": key,
+                  "X-RECORD-KEY": KEY,
                   "Content-Type": "application/json"
               },
               timeout=30
           )
 
-          print("Resposta cPanel HTTP:", envio.status_code)
-          envio.raise_for_status()
+          print("cPanel HTTP:", update.status_code)
+          print("Resposta cPanel:", update.text[:500])
 
-          resultado = envio.json()
+          if update.status_code != 200:
+              raise SystemExit("Falha ao atualizar o cPanel.")
 
-          if resultado.get("status") != "success":
-              raise SystemExit("cPanel não confirmou a atualização.")
-
-          print("Record Vitória atualizada com sucesso!")
-          print("URL fixa: https://4eletrocine.top/record/record_vitoria.php")
+          print("Atualização enviada ao cPanel.")
           PY
