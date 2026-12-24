@@ -1,0 +1,45 @@
+name: Disparar todas as regionais
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  disparar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Iniciar todos os workflows
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const branch = context.payload.repository.default_branch;
+
+            const resposta = await github.rest.actions.listRepoWorkflows({
+              owner,
+              repo,
+              per_page: 100
+            });
+
+            for (const wf of resposta.data.workflows) {
+              if (wf.path.endsWith("atualizar-todas.yml")) continue;
+              if (wf.state !== "active") continue;
+
+              try {
+                await github.rest.actions.createWorkflowDispatch({
+                  owner,
+                  repo,
+                  workflow_id: wf.id,
+                  ref: branch
+                });
+
+                core.notice("Iniciado: " + wf.name);
+              } catch (erro) {
+                core.warning("Não iniciado: " + wf.name + " - " + erro.message);
+              }
+            }
